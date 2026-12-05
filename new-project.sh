@@ -45,9 +45,11 @@
 # so it can be added later.
 #
 # Every container, volume and image is named after the project, so projects
-# cannot overwrite each other's data. That is one variable --
-# COMPOSE_PROJECT_NAME in api/.env. Host ports are the one thing a project name
-# cannot separate, which is what --port-base is for.
+# cannot overwrite each other's data: COMPOSE_PROJECT_NAME in api/.env, and
+# each volume's name written into the compose files themselves (client_hub_pg_db,
+# client_hub_redis_data, ...), so it holds even where that .env is not read.
+# Host ports are the one thing a project name cannot separate, which is what
+# --port-base is for.
 #
 # It creates files and nothing else. No container is built or started and none
 # of the folders is a git repository: the templates are cloned for their
@@ -481,6 +483,64 @@ set_env COMPOSE_PROJECT_NAME "$name"          "$dir/api/.env"
 set_env APP_NAME             "\"$title\""     "$dir/api/.env"
 set_env DB_DATABASE          "$name"          "$dir/api/.env"
 set_env DB_USERNAME          "$name"          "$dir/api/.env"
+
+# COMPOSE_PROJECT_NAME alone is not enough. Every compose file falls back to the
+# template's own name whenever that variable is not read -- compose run from
+# another directory, a server or CI job without this .env -- and then every
+# project made from the template shares one set of volumes and overwrites the
+# others' data. So the name is written into the files themselves:
+#
+#   - the template's fallback name becomes this project's, everywhere it
+#     appears (compose project names, image names, deploy scripts)
+#   - every named volume gets an explicit `name:` -- client_hub_pg_db,
+#     client_hub_redis_data, client_hub_prod_pg_db, ... -- which compose uses
+#     as is, with no prefix that could go missing
+#
+# The test database has no volume: it is tmpfs, nothing on disk to collide.
+template_name=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$dir/api/.env.example" | tail -n1)
+[ -n "$template_name" ] ||
+    die "api/.env.example has no COMPOSE_PROJECT_NAME -- has the template renamed it?"
+
+say "naming volumes and images after $name"
+for f in "$dir"/api/compose*.yaml "$dir"/api/deploy.sh "$dir"/api/docker/scripts/*.sh "$dir/api/.env.example"; do
+    if [ -f "$f" ]; then replace_in_file "$template_name" "$name" "$f"; fi
+done
+
+# compose.yaml -> client_hub, compose.prod.yaml -> client_hub_prod, ...
+# postgres-data -> pg_db; any other volume keeps its key, with _ for -.
+name_volumes() {
+    local file=$1 prefix=$2 tmp
+    tmp=$(mktemp)
+    awk -v prefix="$prefix" '
+        /^volumes:[[:space:]]*$/   { in_vol = 1; print; next }
+        in_vol && /^[^[:space:]#]/ { in_vol = 0 }
+        in_vol && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {
+            print
+            key = $1; sub(/:$/, "", key)
+            vol = (key == "postgres-data") ? "pg_db" : key
+            gsub(/-/, "_", vol)
+            printf "    name: %s_%s\n", prefix, vol
+            next
+        }
+        in_vol && /^    name:/ { next }   # the one written above wins
+        { print }
+    ' "$file" > "$tmp"
+    mv "$tmp" "$file"
+}
+
+for f in "$dir"/api/compose*.yaml; do
+    base=$(basename "$f" .yaml)              # compose, compose.prod, ...
+    suffix=${base#compose}; suffix=${suffix#.}
+    name_volumes "$f" "$name${suffix:+_$suffix}"
+done
+
+# The dev database is the one that must never be shared. A template that moves
+# or renames it would otherwise slip through with the old, colliding name.
+grep -qE "^    name: ${name}_pg_db$" "$dir/api/compose.yaml" ||
+    die "api/compose.yaml has no postgres-data volume to name -- has the template changed it?"
+if grep -n "$template_name" "$dir"/api/compose*.yaml >/dev/null; then
+    die "api compose files still mention $template_name after renaming"
+fi
 
 # Warn, never refuse. Something listening here is almost always another project
 # still up, which `make down` fixes -- and a wrong guess must not stop a project

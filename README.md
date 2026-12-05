@@ -318,10 +318,17 @@ Vidi napomenu o `com.apple.quarantine` gore.
 
 ## Imena i portovi
 
-**Jedna promenljiva imenuje sve.** `COMPOSE_PROJECT_NAME` u `api/.env` daje
-`client_hub-php-1`, `client_hub-postgres-1`, volumene `client_hub_postgres-data`
-i image `client_hub/php:local`. Zato dva projekta ne mogu da se pregaze — svaki
-ima svoje kontejnere, svoje volumene i svoju mrežu.
+**Sve nosi ime projekta.** `COMPOSE_PROJECT_NAME` u `api/.env` daje
+`client_hub-php-1`, `client_hub-postgres-1` i image `client_hub/php:local`.
+Volumeni ne zavise od te promenljive: skripta upisuje ime direktno u compose
+fajlove, pa su to uvek `client_hub_pg_db`, `client_hub_redis_data`, na serveru
+`client_hub_prod_pg_db`, `client_hub_prod_redis_data`,
+`client_hub_prod_storage_public`, a za `make observe`
+`client_hub_observability_*`. I ime šablona (`laravel-back-ai-setup`) zamenjeno
+je imenom projekta u svim compose fajlovima i deploy skriptama. Zato dva
+projekta ne mogu da se pregaze ni kad se compose pokrene bez `api/.env` (sa
+servera, iz CI-ja, iz drugog foldera). Test baza nema volumen, jer je u RAM-u
+(tmpfs).
 
 **Portovi su svuda isti.** Svaki projekat koristi iste, poznate brojeve:
 
